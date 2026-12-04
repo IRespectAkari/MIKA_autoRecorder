@@ -9,7 +9,7 @@
         "https://irespectakari.github.io/MIKATYPE_JAVASCRIPT/*",
         "https://mikatype.github.io/MIKATYPE_JAVASCRIPT/*"
       ],
-      "js": ["content.js"],
+      "js": ["utils.js", "content.js"],
       "run_at": "document_idle",
       "world": "MAIN"
     }
