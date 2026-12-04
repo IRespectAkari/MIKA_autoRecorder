@@ -6,7 +6,6 @@
   let recordData = [];
   let lastRecorded = null;
 
-  // 今回のミス・累計のミスを保持（壊れたJSON対策に isNotJson を活用）
   const savedRaw = localStorage.getItem(STORAGE_KEY);
   let currentMisses = [];
   let totalMisses = (!savedRaw || isNotJson(savedRaw)) ? [] : JSON.parse(savedRaw);
@@ -18,6 +17,7 @@
     padding: '6px 10px', cursor: 'pointer', border: 'none',
     borderRadius: '4px', color: 'white', fontWeight: 'bold', fontSize: '12px'
   };
+  const SECTION_TITLE_STYLE = { fontSize: '12px', color: '#888', marginBottom: '5px' };
 
   // ==========================================
   // 1. キー入力を監視してミスタイプ詳細を記録
@@ -30,27 +30,29 @@
     const expectedChar = window.MIKA_key_char || window.MIKA_guide_char || '?';
     const currentWord = window.MIKA_kana || window.MIKA_romaji || '';
 
-    setTimeout(() => {
-      const afterErr = window.MIKA_type_err_count || 0;
-
-      if (afterErr < prevErrCount) {
-        currentMisses = [];
-      }
-
-      if (afterErr > beforeErr) {
-        const missInfo = {
-          expected: String(expectedChar).toLowerCase(),
-          typed: e.key.toLowerCase(),
-          word: String(currentWord).trim(),
-          time: new Date().toLocaleTimeString()
-        };
-        currentMisses.push(missInfo);
-        totalMisses.push(missInfo);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(totalMisses));
-      }
-      prevErrCount = afterErr;
-    }, 0);
+    setTimeout(() => recordMissIfOccurred(beforeErr, expectedChar, currentWord, e.key), 0);
   }, true);
+
+  function recordMissIfOccurred(beforeErr, expectedChar, currentWord, typedKey) {
+    const afterErr = window.MIKA_type_err_count || 0;
+
+    if (afterErr < prevErrCount) {
+      currentMisses = [];
+    }
+
+    if (afterErr > beforeErr) {
+      const missInfo = {
+        expected: String(expectedChar).toLowerCase(),
+        typed: typedKey.toLowerCase(),
+        word: String(currentWord).trim(),
+        time: new Date().toLocaleTimeString()
+      };
+      currentMisses.push(missInfo);
+      totalMisses.push(missInfo);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(totalMisses));
+    }
+    prevErrCount = afterErr;
+  }
 
   // ==========================================
   // 2. 右下の操作パネル作成
@@ -81,12 +83,11 @@
     }
   });
 
-  const panel = create('div', [
-    statusText,
-    create('div', [resetBtn, statsBtn], {
-      style: { display: 'flex', gap: '8px', justifyContent: 'center' }
-    })
-  ], {
+  const btnContainer = create('div', [resetBtn, statsBtn], {
+    style: { display: 'flex', gap: '8px', justifyContent: 'center' }
+  });
+
+  const panel = create('div', [statusText, btnContainer], {
     style: {
       position: 'fixed', bottom: '20px', right: '20px', padding: '14px',
       backgroundColor: 'rgba(0, 0, 0, 0.85)', color: '#fff', borderRadius: '8px',
@@ -96,7 +97,7 @@
   });
 
   // ==========================================
-  // 3. ミス分析モーダル（ポップアップ画面）
+  // 3. ミス分析モーダル（パーツ生成関数）
   // ==========================================
   const modal = create('div', [], {
     style: {
@@ -108,10 +109,19 @@
     }
   });
 
-  // パネルとモーダルをまとめて追加
   append(document.body, [panel, modal]);
 
-  // タブボタン生成ヘルパー
+  function createModalHeader() {
+    const title = create('h3', '📊 ミスタイプ分析', { style: { margin: '0', fontSize: '16px' } });
+    const closeBtn = create('button', '✕', {
+      style: { background: 'none', border: 'none', color: '#aaa', fontSize: '18px', cursor: 'pointer' },
+      events: { click: () => { modal.style.display = 'none'; } }
+    });
+    return create('div', [title, closeBtn], {
+      style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }
+    });
+  }
+
   function createTabBtn(tabKey, label) {
     return create('button', label, {
       style: {
@@ -128,10 +138,35 @@
     });
   }
 
-  function renderModal() {
-    const data = activeTab === 'current' ? currentMisses : totalMisses;
+  function createTabBar() {
+    const currentTab = createTabBtn('current', `今回 (${currentMisses.length}回)`);
+    const totalTab = createTabBtn('total', `累計 (${totalMisses.length}回)`);
+    return create('div', [currentTab, totalTab], {
+      style: { display: 'flex', gap: '8px', marginBottom: '15px' }
+    });
+  }
 
-    // 文字ごとの集計と誤爆の内訳を作成
+  function createRankingRow([char, info]) {
+    const detailNodes = Object.entries(info.mistyped)
+      .sort((a, b) => b[1] - a[1])
+      .flatMap(([t, c], i) => [
+        i > 0 ? ', ' : null,
+        create('span', t, { color: '#ff7675' }),
+        `×${c}`
+      ]);
+
+    const leftSpan = create('span', [create('strong', char), `：${info.count}回`]);
+    const rightSpan = create('span', ['誤爆: ', ...detailNodes], { style: { fontSize: '12px', color: '#ccc' } });
+
+    return create('div', [leftSpan, rightSpan], {
+      style: {
+        padding: '6px 0', borderBottom: '1px solid #333',
+        display: 'flex', justifyContent: 'space-between', fontSize: '14px'
+      }
+    });
+  }
+
+  function createRankingSection(data) {
     const summary = {};
     data.forEach(({ expected, typed }) => {
       if (!summary[expected]) summary[expected] = { count: 0, mistyped: {} };
@@ -140,108 +175,91 @@
     });
 
     const sorted = Object.entries(summary).sort((a, b) => b[1].count - a[1].count);
-
-    // ランキング要素の生成
-    const rankingItems = sorted.length === 0
+    const items = sorted.length === 0
       ? [create('p', 'ミスタイプはまだありません。', { style: { color: '#aaa', fontSize: '13px' } })]
-      : sorted.map(([char, info]) => {
-          const detailNodes = Object.entries(info.mistyped)
-            .sort((a, b) => b[1] - a[1])
-            .flatMap(([t, c], i) => [
-              i > 0 ? ', ' : null,
-              create('span', t, { color: '#ff7675' }),
-              `×${c}`
-            ]);
+      : sorted.map(createRankingRow);
 
-          return create('div', [
-            create('span', [create('strong', char), `：${info.count}回`]),
-            create('span', ['誤爆: ', ...detailNodes], { style: { fontSize: '12px', color: '#ccc' } })
-          ], {
-            style: {
-              padding: '6px 0', borderBottom: '1px solid #333',
-              display: 'flex', justifyContent: 'space-between', fontSize: '14px'
-            }
-          });
-        });
+    const heading = create('div', '▼ 文字別ミスランキング', { style: SECTION_TITLE_STYLE });
+    return create('div', [heading, ...items], { style: { marginBottom: '15px' } });
+  }
 
-    // 直近20件の履歴セクション
-    const recentSection = data.length > 0 ? create('div', [
-      create('div', '▼ 直近のミス履歴（最大20件）', { style: { fontSize: '12px', color: '#888', marginBottom: '5px' } }),
-      create('div', data.slice(-20).reverse().map(m =>
-        create('div', [
-          m.word ? `[${m.word}] ` : '',
-          '正解 ', create('b', m.expected, { color: '#55efc4' }),
-          ' → 誤入力 ', create('b', m.typed, { color: '#ff7675' })
-        ], { style: { fontSize: '12px', color: '#bbb', padding: '3px 0' } })
-      ), { style: { maxHeight: '140px', overflowY: 'auto', backgroundColor: '#111', padding: '8px', borderRadius: '4px' } })
-    ], { style: { marginBottom: '15px' } }) : null;
+  function createRecentRow(m) {
+    const wordLabel = m.word ? `[${m.word}] ` : '';
+    const expectedNode = create('b', m.expected, { color: '#55efc4' });
+    const typedNode = create('b', m.typed, { color: '#ff7675' });
 
-    // 累計データ全消去ボタン
-    const clearBtn = (activeTab === 'total' && totalMisses.length > 0) ? create('button', '累計ミスデータを全消去', {
+    return create('div', [wordLabel, '正解 ', expectedNode, ' → 誤入力 ', typedNode], {
+      style: { fontSize: '12px', color: '#bbb', padding: '3px 0' }
+    });
+  }
+
+  function createRecentSection(data) {
+    if (data.length === 0) return null;
+
+    const heading = create('div', '▼ 直近のミス履歴（最大20件）', { style: SECTION_TITLE_STYLE });
+    const rows = data.slice(-20).reverse().map(createRecentRow);
+    const listBox = create('div', rows, {
+      style: { maxHeight: '140px', overflowY: 'auto', backgroundColor: '#111', padding: '8px', borderRadius: '4px' }
+    });
+
+    return create('div', [heading, listBox], { style: { marginBottom: '15px' } });
+  }
+
+  function createClearButton() {
+    if (activeTab !== 'total' || totalMisses.length === 0) return null;
+
+    return create('button', '累計ミスデータを全消去', {
       style: { ...BTN_BASE_STYLE, width: '100%', backgroundColor: '#c0392b', fontWeight: 'normal' },
       events: {
         click: () => {
-          if (confirm('累計のミスタイプデータをすべて消去しますか？')) {
-            totalMisses = [];
-            localStorage.removeItem(STORAGE_KEY);
-            renderModal();
-          }
+          if (!confirm('累計のミスタイプデータをすべて消去しますか？')) return;
+          totalMisses = [];
+          localStorage.removeItem(STORAGE_KEY);
+          renderModal();
         }
       }
-    }) : null;
+    });
+  }
 
-    // モーダルの中身を再構築
+  function renderModal() {
+    const data = activeTab === 'current' ? currentMisses : totalMisses;
+    const sections = [
+      createModalHeader(),
+      createTabBar(),
+      createRankingSection(data),
+      createRecentSection(data),
+      createClearButton()
+    ].filter(Boolean);
+
     modal.textContent = '';
-    append(modal, [
-      create('div', [
-        create('h3', '📊 ミスタイプ分析', { style: { margin: '0', fontSize: '16px' } }),
-        create('button', '✕', {
-          style: { background: 'none', border: 'none', color: '#aaa', fontSize: '18px', cursor: 'pointer' },
-          events: { click: () => { modal.style.display = 'none'; } }
-        })
-      ], { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' } }),
-
-      create('div', [
-        createTabBtn('current', `今回 (${currentMisses.length}回)`),
-        createTabBtn('total', `累計 (${totalMisses.length}回)`)
-      ], { style: { display: 'flex', gap: '8px', marginBottom: '15px' } }),
-
-      create('div', [
-        create('div', '▼ 文字別ミスランキング', { style: { fontSize: '12px', color: '#888', marginBottom: '5px' } }),
-        ...rankingItems
-      ], { style: { marginBottom: '15px' } }),
-
-      recentSection,
-      clearBtn
-    ].filter(Boolean));
+    append(modal, sections);
   }
 
   // ==========================================
   // 4. 記録の自動取得処理（既存機能）
   // ==========================================
   function checkResult() {
-    if (window.MIKA_practice_end_flag || window.MIKA_type_end_flag) {
-      const daken = window.MIKA_type_count;
-      const sokudo = window.MIKA_type_speed || window.MIKA_type_speed2;
-      const miss = window.MIKA_type_err_count;
+    if (!window.MIKA_practice_end_flag && !window.MIKA_type_end_flag) return;
 
-      if (daken !== undefined && sokudo !== undefined && miss !== undefined) {
-        const d = String(daken);
-        const s = typeof sokudo === 'number' ? sokudo.toFixed(1) : String(sokudo);
-        const m = String(miss);
+    const daken = window.MIKA_type_count;
+    const sokudo = window.MIKA_type_speed || window.MIKA_type_speed2;
+    const miss = window.MIKA_type_err_count;
+    if (daken === undefined || sokudo === undefined || miss === undefined) return;
 
-        if (!lastRecorded || lastRecorded.d !== d || lastRecorded.s !== s || lastRecorded.m !== m) {
-          recordData.push({ d, s, m });
-          lastRecorded = { d, s, m };
+    const d = String(daken);
+    const s = typeof sokudo === 'number' ? sokudo.toFixed(1) : String(sokudo);
+    const m = String(miss);
 
-          const tsv = recordData.map(x => `${x.d}\t${x.s}\t${x.m}`).join('\n');
-          navigator.clipboard.writeText(tsv).then(() => {
-            statusText.innerText = `📋 第${recordData.length}回 記録完了！（コピー済）`;
-            statusText.style.color = '#2ecc71';
-          });
-        }
-      }
-    }
+    if (lastRecorded && lastRecorded.d === d && lastRecorded.s === s && lastRecorded.m === m) return;
+
+    recordData.push({ d, s, m });
+    lastRecorded = { d, s, m };
+
+    const tsv = recordData.map(x => `${x.d}\t${x.s}\t${x.m}`).join('\n');
+    navigator.clipboard.writeText(tsv).then(() => {
+      statusText.innerText = `📋 第${recordData.length}回 記録完了！（コピー済）`;
+      statusText.style.color = '#2ecc71';
+    });
   }
 
   setInterval(checkResult, 500);
